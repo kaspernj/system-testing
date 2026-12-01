@@ -186,6 +186,12 @@ If a command inside a step fails, the thrown error's message gains `(in step: si
 boundaries are available via `systemTest.getStepHistory()` (and `systemTest.currentStepPath()` for the
 active step) for future HTML trace reports.
 
+`SystemTest.run(...)` records its own per-example lifecycle phases as steps: `run: clear cookies`,
+`run: dismiss to root path`, `run: initialize`, `run: wait for app root`, and `run: teardown`. Their
+`startedAt`/`finishedAt` boundaries make the fixed per-example overhead attributable to a phase instead
+of only visible as a total, which is what a slow suite needs before anything can be cut. The example
+callback itself is deliberately not wrapped, so a failing example keeps its own message and step path.
+
 ### Driver selection
 
 SystemTest uses Selenium by default. To use Appium instead, pass a driver config when creating the instance.

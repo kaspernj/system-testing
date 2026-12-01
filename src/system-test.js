@@ -297,17 +297,23 @@ export default class SystemTest extends Browser {
     systemTest.resetSteps()
     systemTest.applyArgs({failOnBrowserError: true, failOnConsoleError: false, ...systemTestArgs})
 
-    systemTest.debugLog("Resetting browser cookies before initialize")
-    await systemTest.deleteAllCookies()
-    systemTest.debugLog("Browser cookies cleared")
+    await systemTest.step("run: clear cookies", async () => {
+      systemTest.debugLog("Resetting browser cookies before initialize")
+      await systemTest.deleteAllCookies()
+      systemTest.debugLog("Browser cookies cleared")
+    })
 
     systemTest.debugLog("getRootPath")
     const rootPath = systemTest.getRootPath()
 
-    await systemTest.resetToRootPathForRun(rootPath)
+    await systemTest.step("run: dismiss to root path", async () => {
+      await systemTest.resetToRootPathForRun(rootPath)
+    })
 
-    systemTest.debugLog("Run started - send initialize")
-    await systemTest.initializeBrowserContext()
+    await systemTest.step("run: initialize", async () => {
+      systemTest.debugLog("Run started - send initialize")
+      await systemTest.initializeBrowserContext()
+    })
 
     /** @type {unknown} */
     let runError = undefined
@@ -318,9 +324,11 @@ export default class SystemTest extends Browser {
     const secondaryErrors = []
 
     try {
-      systemTest.debugLog("findByTestID blankText")
-      await systemTest.findByTestID("blankText", {useBaseSelector: false})
-      systemTest.debugLog("Found blankText")
+      await systemTest.step("run: wait for app root", async () => {
+        systemTest.debugLog("findByTestID blankText")
+        await systemTest.findByTestID("blankText", {useBaseSelector: false})
+        systemTest.debugLog("Found blankText")
+      })
 
       systemTest.debugLog("resolvedCallback")
       await resolvedCallback(systemTest)
@@ -346,8 +354,10 @@ export default class SystemTest extends Browser {
         systemTest.debugLog("Skipping teardown — browser websocket is closed (likely by navigation/sign-out during the test)")
       } else {
         try {
-          await timeout({timeout: 10_000, errorMessage: "Sending teardown to useSystemTest() timed out"}, async () => {
-            await systemTest.getCommunicator().sendCommand({type: "teardown"})
+          await systemTest.step("run: teardown", async () => {
+            await timeout({timeout: 10_000, errorMessage: "Sending teardown to useSystemTest() timed out"}, async () => {
+              await systemTest.getCommunicator().sendCommand({type: "teardown"})
+            })
           })
         } catch (error) {
           teardownFailed = true
