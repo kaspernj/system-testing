@@ -15,6 +15,7 @@ function createSystemTestRunDouble() {
     {backend: {ws: {readyState: 1}}}
   ]
   const systemTest = {
+    _activeSteps: [],
     _browserErrors: [],
     _errorFilter: undefined,
     _failOnBrowserError: true,
@@ -23,6 +24,9 @@ function createSystemTestRunDouble() {
     _clientWsPort: 5233,
     _scoundrelPort: 5234,
     _urlArgs: {velociousTest: true},
+    _lastFailedStepPath: undefined,
+    _stepHistory: [],
+    annotateErrorWithStep: SystemTest.prototype.annotateErrorWithStep,
     buildSystemTestPath: SystemTest.prototype.buildSystemTestPath,
     communicator,
     communicatorExists: jasmine.createSpy("communicatorExists").and.returnValue(true),
@@ -35,6 +39,7 @@ function createSystemTestRunDouble() {
     getCommandTimeout: jasmine.createSpy("getCommandTimeout").and.callFake((timeout) => timeout ?? 500),
     getCommunicator: jasmine.createSpy("getCommunicator").and.returnValue(communicator),
     getRootPath: jasmine.createSpy("getRootPath").and.returnValue("/blank?systemTest=true"),
+    getStepHistory: SystemTest.prototype.getStepHistory,
     ignoreExistingScoundrelClients: SystemTest.prototype.ignoreExistingScoundrelClients,
     initializeBrowserContext: SystemTest.prototype.initializeBrowserContext,
     reinitialize: jasmine.createSpy("reinitialize").and.resolveTo(undefined),
@@ -44,6 +49,7 @@ function createSystemTestRunDouble() {
     server: {
       getClients: jasmine.createSpy("getClients").and.callFake(() => scoundrelClients)
     },
+    step: SystemTest.prototype.step,
     takeScreenshot: jasmine.createSpy("takeScreenshot").and.resolveTo(undefined),
     visit: SystemTest.prototype.visit,
     visitPathWithDriverAndReconnect: SystemTest.prototype.visitPathWithDriverAndReconnect,
@@ -252,6 +258,56 @@ describe("SystemTest.run", () => {
     expect(failure.errors).toEqual([primary, screenshot, teardown])
     expect(systemTest.reinitialize).not.toHaveBeenCalled()
     expect(communicator.sendCommand.calls.allArgs().filter(([command]) => command.type === "teardown").length).toBe(1)
+  })
+
+  it("records the lifecycle phases of a run as steps so per-example overhead can be attributed", async () => {
+    process.env.SYSTEM_TEST_HOST = "expo-dev-server"
+    const {systemTest} = createSystemTestRunDouble()
+    spyOn(SystemTest, "current").and.returnValue(/** @type {SystemTest} */ (systemTest))
+
+    await SystemTest.run(async (runningSystemTest) => {
+      await runningSystemTest.step("sign in", async () => {})
+    })
+
+    expect(systemTest.getStepHistory().map((event) => `${event.name}:${event.status}`)).toEqual([
+      "run: clear cookies:passed",
+      "run: dismiss to root path:passed",
+      "run: initialize:passed",
+      "run: wait for app root:passed",
+      "sign in:passed",
+      "run: teardown:passed",
+    ])
+  })
+
+  it("keeps the run callback out of the recorded lifecycle steps so its failure message stays unchanged", async () => {
+    const {systemTest} = createSystemTestRunDouble()
+    spyOn(SystemTest, "current").and.returnValue(/** @type {SystemTest} */ (systemTest))
+
+    await expectAsync(SystemTest.run(async () => {
+      throw new Error("boom")
+    })).toBeRejectedWithError("boom")
+
+    expect(systemTest.getStepHistory().map((event) => `${event.name}:${event.status}`)).toEqual([
+      "run: clear cookies:passed",
+      "run: dismiss to root path:passed",
+      "run: initialize:passed",
+      "run: wait for app root:passed",
+      "run: teardown:passed",
+    ])
+  })
+
+  it("annotates a failing lifecycle phase with its step path", async () => {
+    const {systemTest} = createSystemTestRunDouble()
+    systemTest.initializeBrowserContext = jasmine.createSpy("initializeBrowserContext").and.rejectWith(new Error("initialize timed out"))
+    spyOn(SystemTest, "current").and.returnValue(/** @type {SystemTest} */ (systemTest))
+
+    await expectAsync(SystemTest.run(async () => {})).toBeRejectedWithError("initialize timed out (in step: run: initialize)")
+
+    expect(systemTest.getStepHistory().map((event) => `${event.name}:${event.status}`)).toEqual([
+      "run: clear cookies:passed",
+      "run: dismiss to root path:passed",
+      "run: initialize:failed",
+    ])
   })
 
 })
