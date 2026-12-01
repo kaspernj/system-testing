@@ -3,7 +3,7 @@
 import SystemTest from "../src/system-test.js"
 
 /**
- * @returns {{communicator: {sendCommand: jasmine.Spy}, systemTest: Record<string, any>}}
+ * @returns {{communicator: {sendCommand: jasmine.Spy}, driverAdapter: Record<string, any>, systemTest: Record<string, any>}}
  */
 function createSystemTestRunDouble() {
   const communicator = {
@@ -14,36 +14,56 @@ function createSystemTestRunDouble() {
     {backend: {ws: {readyState: 1}}},
     {backend: {ws: {readyState: 1}}}
   ]
+  const driverAdapter = {
+    adaptiveTimeout: jasmine.createSpy("adaptiveTimeout").and.callFake((baseMs) => baseMs),
+    click: jasmine.createSpy("click").and.resolveTo(undefined),
+    deleteAllCookies: jasmine.createSpy("deleteAllCookies").and.resolveTo(undefined),
+    driverVisit: jasmine.createSpy("driverVisit").and.resolveTo(undefined),
+    interact: jasmine.createSpy("interact").and.resolveTo(undefined),
+    isSessionUnusable: () => false,
+    recordObservedLatency: jasmine.createSpy("recordObservedLatency")
+  }
   const systemTest = {
     _browserErrors: [],
     _errorFilter: undefined,
+    _exampleChangedState: false,
     _failOnBrowserError: true,
     _failOnConsoleError: false,
     _ignoredScoundrelClientCount: 0,
     _clientWsPort: 5233,
     _scoundrelPort: 5234,
+    _stateChangeCount: 0,
     _urlArgs: {velociousTest: true},
     buildSystemTestPath: SystemTest.prototype.buildSystemTestPath,
     communicator,
+    click: jasmine.createSpy("click").and.callFake(async () => { systemTest.markStateChanged() }),
     communicatorExists: jasmine.createSpy("communicatorExists").and.returnValue(true),
+    currentUrl: "http://127.0.0.1:3601",
     debugLog: jasmine.createSpy("debugLog"),
-    deleteAllCookies: jasmine.createSpy("deleteAllCookies").and.resolveTo(undefined),
-    dismissTo: jasmine.createSpy("dismissTo").and.resolveTo(undefined),
-    driverVisit: jasmine.createSpy("driverVisit").and.resolveTo(undefined),
+    deleteAllCookies: jasmine.createSpy("deleteAllCookies").and.callFake(async () => { systemTest.markStateChanged() }),
+    dismissTo: jasmine.createSpy("dismissTo").and.callFake(async () => { systemTest.markStateChanged() }),
+    driverVisit: jasmine.createSpy("driverVisit").and.callFake(async () => { systemTest.markStateChanged() }),
+    ensureClientWebSocketForRun: SystemTest.prototype.ensureClientWebSocketForRun,
     findByTestID: jasmine.createSpy("findByTestID").and.resolveTo(undefined),
-    getDriverAdapter: () => ({isSessionUnusable: () => false}),
+    getCookies: jasmine.createSpy("getCookies").and.resolveTo([]),
+    getCurrentUrl: jasmine.createSpy("getCurrentUrl").and.returnValue("http://127.0.0.1:3601/blank?systemTest=true"),
+    getDriverAdapter: () => driverAdapter,
     getCommandTimeout: jasmine.createSpy("getCommandTimeout").and.callFake((timeout) => timeout ?? 500),
     getCommunicator: jasmine.createSpy("getCommunicator").and.returnValue(communicator),
     getRootPath: jasmine.createSpy("getRootPath").and.returnValue("/blank?systemTest=true"),
     ignoreExistingScoundrelClients: SystemTest.prototype.ignoreExistingScoundrelClients,
     initializeBrowserContext: SystemTest.prototype.initializeBrowserContext,
+    interact: jasmine.createSpy("interact").and.callFake(async () => { systemTest.markStateChanged() }),
+    markStateChanged: SystemTest.prototype.markStateChanged,
     reinitialize: jasmine.createSpy("reinitialize").and.resolveTo(undefined),
+    resetSessionForRun: SystemTest.prototype.resetSessionForRun,
     resetSteps: jasmine.createSpy("resetSteps"),
     resetToRootPathForRun: SystemTest.prototype.resetToRootPathForRun,
     sendBrowserCommand: SystemTest.prototype.sendBrowserCommand,
     server: {
       getClients: jasmine.createSpy("getClients").and.callFake(() => scoundrelClients)
     },
+    sessionIsAtRootPath: SystemTest.prototype.sessionIsAtRootPath,
     takeScreenshot: jasmine.createSpy("takeScreenshot").and.resolveTo(undefined),
     visit: SystemTest.prototype.visit,
     visitPathWithDriverAndReconnect: SystemTest.prototype.visitPathWithDriverAndReconnect,
@@ -66,6 +86,7 @@ function createSystemTestRunDouble() {
 
   return {
     communicator,
+    driverAdapter,
     systemTest
   }
 }
@@ -89,6 +110,7 @@ describe("SystemTest.run", () => {
   it("uses in-app dismissTo before each run without reloading an open web session", async () => {
     process.env.SYSTEM_TEST_HOST = "expo-dev-server"
     const {systemTest} = createSystemTestRunDouble()
+    systemTest._exampleChangedState = true
     spyOn(SystemTest, "current").and.returnValue(/** @type {SystemTest} */ (systemTest))
 
     await SystemTest.run(async () => {})
@@ -100,10 +122,91 @@ describe("SystemTest.run", () => {
     expect(systemTest.resetSteps).toHaveBeenCalled()
   })
 
+  it("skips the cookie wipe and the re-navigation when the previous example changed no session state", async () => {
+    process.env.SYSTEM_TEST_HOST = "expo-dev-server"
+    const {systemTest} = createSystemTestRunDouble()
+    spyOn(SystemTest, "current").and.returnValue(/** @type {SystemTest} */ (systemTest))
+
+    await SystemTest.run(async (runningSystemTest) => {
+      await runningSystemTest.findByTestID("welcomeText")
+    })
+
+    expect(systemTest.getCookies).toHaveBeenCalled()
+    expect(systemTest.deleteAllCookies).not.toHaveBeenCalled()
+    expect(systemTest.dismissTo).not.toHaveBeenCalled()
+    expect(systemTest.driverVisit).not.toHaveBeenCalled()
+    expect(systemTest._exampleChangedState).toBeFalse()
+  })
+
+  it("still clears the cookie jar when page code wrote cookies during a read-only example", async () => {
+    process.env.SYSTEM_TEST_HOST = "expo-dev-server"
+    const {systemTest} = createSystemTestRunDouble()
+    systemTest.getCookies.and.resolveTo([{name: "session", value: "present"}])
+    spyOn(SystemTest, "current").and.returnValue(/** @type {SystemTest} */ (systemTest))
+
+    await SystemTest.run(async () => {})
+
+    expect(systemTest.deleteAllCookies).toHaveBeenCalled()
+    expect(systemTest.dismissTo).not.toHaveBeenCalled()
+  })
+
+  it("re-navigates to the root path when the session is no longer there", async () => {
+    process.env.SYSTEM_TEST_HOST = "expo-dev-server"
+    const {systemTest} = createSystemTestRunDouble()
+    systemTest.getCurrentUrl.and.returnValue("http://127.0.0.1:3601/admin/events?systemTest=true")
+    spyOn(SystemTest, "current").and.returnValue(/** @type {SystemTest} */ (systemTest))
+
+    await SystemTest.run(async () => {})
+
+    expect(systemTest.dismissTo).toHaveBeenCalledOnceWith("/blank?systemTest=true")
+  })
+
+  it("keeps the full reset for the next example when the example changed state", async () => {
+    process.env.SYSTEM_TEST_HOST = "expo-dev-server"
+    const {systemTest} = createSystemTestRunDouble()
+    spyOn(SystemTest, "current").and.returnValue(/** @type {SystemTest} */ (systemTest))
+
+    await SystemTest.run(async (runningSystemTest) => {
+      await runningSystemTest.interact("[data-testid='signInButton']", "click")
+    })
+
+    expect(systemTest._exampleChangedState).toBeTrue()
+
+    await SystemTest.run(async () => {})
+
+    expect(systemTest.deleteAllCookies).toHaveBeenCalled()
+    expect(systemTest.dismissTo).toHaveBeenCalledOnceWith("/blank?systemTest=true")
+  })
+
+  it("does not count the lifecycle's own reset calls as state the example changed", async () => {
+    process.env.SYSTEM_TEST_HOST = "expo-dev-server"
+    const {systemTest} = createSystemTestRunDouble()
+    systemTest._exampleChangedState = true
+    spyOn(SystemTest, "current").and.returnValue(/** @type {SystemTest} */ (systemTest))
+
+    await SystemTest.run(async () => {})
+
+    expect(systemTest.deleteAllCookies).toHaveBeenCalled()
+    expect(systemTest._stateChangeCount).toBeGreaterThan(0)
+    expect(systemTest._exampleChangedState).toBeFalse()
+  })
+
+  it("adapts the teardown budget to the session and records a settled teardown", async () => {
+    process.env.SYSTEM_TEST_HOST = "expo-dev-server"
+    const {systemTest, driverAdapter} = createSystemTestRunDouble()
+    spyOn(SystemTest, "current").and.returnValue(/** @type {SystemTest} */ (systemTest))
+
+    await SystemTest.run(async () => {})
+
+    expect(driverAdapter.adaptiveTimeout).toHaveBeenCalledOnceWith(10_000)
+    expect(driverAdapter.recordObservedLatency).toHaveBeenCalled()
+  })
+
   it("waits for websocket reconnection after in-app run reset closes the current websocket", async () => {
     process.env.SYSTEM_TEST_HOST = "expo-dev-server"
     const {systemTest} = createSystemTestRunDouble()
     systemTest.ws = {readyState: 3}
+    systemTest._exampleChangedState = true
     spyOn(SystemTest, "current").and.returnValue(/** @type {SystemTest} */ (systemTest))
 
     await SystemTest.run(async () => {})
@@ -111,6 +214,18 @@ describe("SystemTest.run", () => {
     expect(systemTest.dismissTo).toHaveBeenCalledOnceWith("/blank?systemTest=true")
     expect(systemTest.driverVisit).not.toHaveBeenCalled()
     expect(systemTest.waitForClientWebSocket).toHaveBeenCalledTimes(1)
+  })
+
+  it("waits for websocket reconnection on the unchanged-session path without re-navigating", async () => {
+    process.env.SYSTEM_TEST_HOST = "expo-dev-server"
+    const {systemTest} = createSystemTestRunDouble()
+    systemTest.ws = {readyState: 3}
+    spyOn(SystemTest, "current").and.returnValue(/** @type {SystemTest} */ (systemTest))
+
+    await SystemTest.run(async () => {})
+
+    expect(systemTest.waitForClientWebSocket).toHaveBeenCalledTimes(1)
+    expect(systemTest.dismissTo).not.toHaveBeenCalled()
   })
 
   it("uses in-app navigation for connected web visits so browser-local state is preserved", async () => {
@@ -167,11 +282,13 @@ describe("SystemTest.run", () => {
     /** @type {Record<string, any>} */
     const systemTest = {
       _ignoredScoundrelClientCount: 1,
+      _stateChangeCount: 0,
       debugLog: jasmine.createSpy("debugLog"),
       getCommunicator: jasmine.createSpy("getCommunicator").and.returnValue({
         sendCommand: jasmine.createSpy("sendCommand").and.resolveTo(undefined)
       }),
       getScoundrelClient: SystemTest.prototype.getScoundrelClient,
+      markStateChanged: SystemTest.prototype.markStateChanged,
       server: {
         getClients: jasmine.createSpy("getClients").and.returnValue([oldClient, currentClient])
       }

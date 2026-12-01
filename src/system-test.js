@@ -43,6 +43,9 @@ const NOTIFICATION_MESSAGE_TIMEOUT_MS = 5000
 // snapshot is re-taken on a fresh pass after a short settle so the re-render completes.
 const NOTIFICATION_STALE_PASS_LIMIT = 3
 const NOTIFICATION_STALE_SETTLE_MS = 50
+// Healthy-box budget for the per-example teardown command. It is the floor, not the ceiling:
+// the driver adapter scales it to the responsiveness this session actually shows.
+const TEARDOWN_COMMAND_TIMEOUT_MS = 10_000
 
 /**
  * @param {unknown} error
@@ -70,6 +73,24 @@ function isRetryableWebStartupReadinessError(error) {
     current = current.cause
   }
   return false
+}
+
+/**
+ * Compares two routes as the app would see them: same path and hash, and the same query params
+ * whatever order they were written in.
+ * @param {URL} left
+ * @param {URL} right
+ * @returns {boolean}
+ */
+function sameRoute(left, right) {
+  if (left.pathname !== right.pathname || left.hash !== right.hash) return false
+
+  const leftParams = [...left.searchParams.entries()].sort()
+  const rightParams = [...right.searchParams.entries()].sort()
+
+  if (leftParams.length !== rightParams.length) return false
+
+  return leftParams.every(([key, value], index) => rightParams[index][0] === key && rightParams[index][1] === value)
 }
 
 /**
@@ -182,6 +203,8 @@ export default class SystemTest extends Browser {
   _errorFilter = undefined
   /** @type {Error[]} */
   _browserErrors = []
+  /** @type {boolean} Whether the last example changed state the next example's reset would have to undo. */
+  _exampleChangedState = false
   _scoundrelPort = 8090
   /** @type {number} */
   _ignoredScoundrelClientCount = 0
@@ -297,17 +320,17 @@ export default class SystemTest extends Browser {
     systemTest.resetSteps()
     systemTest.applyArgs({failOnBrowserError: true, failOnConsoleError: false, ...systemTestArgs})
 
-    systemTest.debugLog("Resetting browser cookies before initialize")
-    await systemTest.deleteAllCookies()
-    systemTest.debugLog("Browser cookies cleared")
-
     systemTest.debugLog("getRootPath")
     const rootPath = systemTest.getRootPath()
 
-    await systemTest.resetToRootPathForRun(rootPath)
+    await systemTest.resetSessionForRun(rootPath)
 
     systemTest.debugLog("Run started - send initialize")
     await systemTest.initializeBrowserContext()
+
+    // Snapshot after the reset so the lifecycle's own cookie and navigation calls are not
+    // counted as state this example changed.
+    const stateChangeCountAtExampleStart = systemTest._stateChangeCount
 
     /** @type {unknown} */
     let runError = undefined
@@ -339,16 +362,23 @@ export default class SystemTest extends Browser {
       const teardownWs = systemTest.getCommunicator().ws
       // WebSocket.CLOSING (2) and WebSocket.CLOSED (3) cannot recover, so skip teardown.
       // OPEN (1) sends immediately. CONNECTING (0) queues the command and flushes on
-      // onOpen — the 10s timeout below covers the wait.
+      // onOpen — the adaptive budget below covers the wait.
       const wsClosed = !teardownWs || teardownWs.readyState === 2 || teardownWs.readyState === 3
 
       if (wsClosed) {
         systemTest.debugLog("Skipping teardown — browser websocket is closed (likely by navigation/sign-out during the test)")
       } else {
+        const teardownTimeout = systemTest.getDriverAdapter().adaptiveTimeout(TEARDOWN_COMMAND_TIMEOUT_MS)
+        const teardownStartedAt = Date.now()
+
         try {
-          await timeout({timeout: 10_000, errorMessage: "Sending teardown to useSystemTest() timed out"}, async () => {
+          await timeout({timeout: teardownTimeout, errorMessage: "Sending teardown to useSystemTest() timed out"}, async () => {
             await systemTest.getCommunicator().sendCommand({type: "teardown"})
           })
+
+          // A teardown that answered is evidence of this session's browser-command
+          // responsiveness, so the next example's budget covers what this one actually took.
+          systemTest.getDriverAdapter().recordObservedLatency(Date.now() - teardownStartedAt)
         } catch (error) {
           teardownFailed = true
           teardownError = error
@@ -357,6 +387,10 @@ export default class SystemTest extends Browser {
 
       systemTest._browserErrors = []
       systemTest.applyArgs({errorFilter: undefined, failOnBrowserError: true, failOnConsoleError: false})
+
+      // A failed example leaves state the harness cannot account for, so the next example
+      // always gets the full reset.
+      systemTest._exampleChangedState = runFailed || systemTest._stateChangeCount > stateChangeCountAtExampleStart
     }
 
     if (!runFailed && !teardownFailed) return
@@ -378,6 +412,62 @@ export default class SystemTest extends Browser {
   }
 
   /**
+   * Brings the reused session back to the state a run starts from, doing only what the session
+   * actually needs. An example that changed nothing through the harness leaves nothing to undo,
+   * so the two states the reset guarantees are read instead of rewritten: an empty cookie jar has
+   * no cookie to delete, and a session still on the root route needs no in-app dismiss. An example
+   * that did change state still gets the full wipe and re-navigation, and the reads also catch
+   * changes the harness could not observe (page code and app-side hooks), so isolation is unchanged.
+   * @param {string} rootPath
+   * @returns {Promise<void>}
+   */
+  async resetSessionForRun(rootPath) {
+    if (this._exampleChangedState) {
+      this.debugLog("Resetting browser cookies before initialize")
+      await this.deleteAllCookies()
+      await this.resetToRootPathForRun(rootPath)
+
+      return
+    }
+
+    this.debugLog("Previous example changed no session state - verifying the session instead of resetting it")
+
+    const cookies = await this.getCookies()
+
+    if (cookies.length > 0) {
+      this.debugLog(`Cookie jar still holds ${cookies.length} cookie(s) written outside the harness - clearing`)
+      await this.deleteAllCookies()
+    } else {
+      this.debugLog("Browser cookie jar is already empty")
+    }
+
+    if (await this.sessionIsAtRootPath(rootPath)) {
+      this.debugLog(`Session is still at root path ${rootPath} - skipping re-navigation`)
+      await this.ensureClientWebSocketForRun()
+
+      return
+    }
+
+    await this.resetToRootPathForRun(rootPath)
+  }
+
+  /**
+   * Whether the browser is still on the route the run would dismiss to. Native app sessions have
+   * no document URL to compare, so they always take the full reset.
+   * @param {string} rootPath
+   * @returns {Promise<boolean>}
+   */
+  async sessionIsAtRootPath(rootPath) {
+    if (isNativeAppSession(this._driverConfig)) return false
+
+    const currentUrl = await this.getCurrentUrl()
+
+    if (!currentUrl) return false
+
+    return sameRoute(new URL(currentUrl), new URL(rootPath, this.currentUrl ?? "http://localhost"))
+  }
+
+  /**
    * Resets the app to the root test route before each run.
    * @param {string} rootPath
    * @returns {Promise<void>}
@@ -387,8 +477,17 @@ export default class SystemTest extends Browser {
     await this.dismissTo(rootPath)
     this.debugLog(`Dismissed to root path ${rootPath}`)
 
+    await this.ensureClientWebSocketForRun()
+  }
+
+  /**
+   * Waits for the client WebSocket when the last navigation or sign-out closed it, because the
+   * run's initialize command has no transport to flush through without it.
+   * @returns {Promise<void>}
+   */
+  async ensureClientWebSocketForRun() {
     if (!this.ws || this.ws.readyState !== 1) {
-      this.debugLog("WebSocket not connected after dismissTo, waiting for reconnection")
+      this.debugLog("WebSocket not connected, waiting for reconnection")
       this.ws = null
       this.getCommunicator().ws = null
       await this.waitForClientWebSocket()
@@ -529,6 +628,10 @@ export default class SystemTest extends Browser {
     if (!this.server) {
       throw new Error("Scoundrel server is not started")
     }
+
+    // Handing a test the page-code escape hatch means the harness can no longer prove the
+    // example stayed read-only, so the next example gets the full reset.
+    this.markStateChanged()
 
     this.debugLog("getScoundrelClient: waiting for browser Scoundrel initialization")
     await timeout({timeout: timeoutMs, errorMessage: "Timed out waiting for Scoundrel to initialize"}, async () => {

@@ -247,6 +247,16 @@ export default class WebDriverDriver {
   adaptiveTimeout(baseMs) { return this.latencyCalibrator.adaptive(baseMs) }
 
   /**
+   * Adds a completed non-WebDriver round trip (a browser-command response over the client
+   * WebSocket) to the same responsiveness estimate the lookup budgets use, so a budget adapts
+   * to the class of work it guards instead of only to element lookups. Only operations that
+   * settled are recorded, never deadline expiries.
+   * @param {number} elapsedMs
+   * @returns {void}
+   */
+  recordObservedLatency(elapsedMs) { this.latencyCalibrator.record(elapsedMs) }
+
+  /**
    * @returns {import("selenium-webdriver").WebDriver}
    */
   getWebDriver() {
