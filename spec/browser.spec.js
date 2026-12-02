@@ -441,4 +441,45 @@ describe("Browser", () => {
 
     await fs.rm(screenshotsPath, {recursive: true, force: true})
   })
+
+  it("counts only helpers that can change session state as state changes", async () => {
+    const browser = new Browser()
+
+    browser.driverAdapter = /** @type {any} */ ({
+      click: async () => undefined,
+      deleteAllCookies: async () => undefined,
+      driverVisit: async () => undefined,
+      exists: async () => false,
+      find: async () => ({}),
+      findNoWait: async () => ({}),
+      getTimeouts: () => 500,
+      interact: async () => undefined,
+      text: async () => "hello",
+      waitForNoSelector: async () => undefined,
+      getWebDriver: () => ({
+        executeScript: async () => undefined,
+        manage: () => ({
+          addCookie: async () => undefined,
+          getCookies: async () => []
+        })
+      })
+    })
+
+    await browser.find("#root")
+    await browser.text("#root")
+
+    expect(browser._stateChangeCount).toEqual(0)
+
+    await browser.click("#root")
+    await browser.interact("#root", "click")
+    await browser.driverVisit("/other")
+    await browser.addCookie({name: "session", value: "present"})
+    await browser.executeScript("document.title = 'changed'")
+
+    expect(browser._stateChangeCount).toEqual(5)
+
+    await browser.getCookies()
+
+    expect(browser._stateChangeCount).toEqual(5)
+  })
 })

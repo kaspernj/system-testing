@@ -127,6 +127,8 @@ export default class Browser {
   _stepHistory = []
   /** @type {string | undefined} Path of the step that most recently failed in this run. */
   _lastFailedStepPath = undefined
+  /** @type {number} Mutation-capable calls recorded so far. `SystemTest.run` snapshots it around the example so the lifecycle's own reset calls are not counted as test work. */
+  _stateChangeCount = 0
 
   /** @param {BrowserArgs} [args] */
   constructor({debug = false, driver, communicator, onWarning, screenshotsPath = `${process.cwd()}/tmp/screenshots`, ...restArgs} = {}) {
@@ -440,6 +442,7 @@ export default class Browser {
    * @returns {Promise<void>}
    */
   async click(elementOrIdentifier, args) {
+    this.markStateChanged()
     await this.getDriverAdapter().click(elementOrIdentifier, args)
   }
 
@@ -450,6 +453,7 @@ export default class Browser {
    * @returns {Promise<any>}
    */
   async interact(elementOrIdentifier, methodName, ...args) {
+    this.markStateChanged()
     return await this.getDriverAdapter().interact(elementOrIdentifier, methodName, ...args)
   }
 
@@ -905,11 +909,13 @@ export default class Browser {
    * @returns {Promise<void>}
    */
   async driverVisit(path) {
+    this.markStateChanged()
     await this.getDriverAdapter().driverVisit(path)
   }
 
   /** @returns {Promise<void>} */
   async deleteAllCookies() {
+    this.markStateChanged()
     await this.getDriverAdapter().deleteAllCookies()
   }
 
@@ -933,7 +939,17 @@ export default class Browser {
       throw new Error("addCookie requires a string `value`")
     }
 
+    this.markStateChanged()
     await this.getDriver().manage().addCookie(cookie)
+  }
+
+  /**
+   * Reads the cookies the current document origin can see — the same jar `deleteAllCookies()`
+   * clears, including HttpOnly ones a page script cannot read.
+   * @returns {Promise<import("selenium-webdriver").IWebDriverOptionsCookie[]>}
+   */
+  async getCookies() {
+    return await this.getDriver().manage().getCookies()
   }
 
   /**
@@ -955,6 +971,7 @@ export default class Browser {
       throw new Error("executeScript requires a non-empty `script` string")
     }
 
+    this.markStateChanged()
     return await this.getDriver().executeScript(script, ...args)
   }
 
@@ -982,6 +999,8 @@ export default class Browser {
    * @returns {Promise<void>}
    */
   async visit(path, args = {}) {
+    this.markStateChanged()
+
     if (this.communicatorExists() && (!this.communicator?.ws || this.communicator.ws.readyState === 1)) {
       await this.sendBrowserCommand("visit", path, args)
     } else {
@@ -999,6 +1018,8 @@ export default class Browser {
    * @returns {Promise<void>}
    */
   async dismissTo(path, args = {}) {
+    this.markStateChanged()
+
     if (this.communicatorExists() && (!this.communicator?.ws || this.communicator.ws.readyState === 1)) {
       await this.sendBrowserCommand("dismissTo", path, args)
     } else {
@@ -1133,6 +1154,16 @@ export default class Browser {
     this._activeSteps = []
     this._stepHistory = []
     this._lastFailedStepPath = undefined
+  }
+
+  /**
+   * Records that a mutation-capable helper ran against this session. `SystemTest.run` uses the
+   * count to decide whether the next example can start on the session as it is, so only helpers
+   * that can change what the per-example reset would have to undo mark it — read-only helpers do not.
+   * @returns {void}
+   */
+  markStateChanged() {
+    this._stateChangeCount += 1
   }
 
   /**

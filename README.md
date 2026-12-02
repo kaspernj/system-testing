@@ -499,6 +499,8 @@ The generic hook options are:
 
 `SystemTest.run()` visits `SystemTest.rootPath` (defaults to `/blank?systemTest=true`) and waits for an element with `testID="blankText"` inside the focused `systemTestingComponent`. If your app does not have a `/blank` route, set a custom root path and ensure the element exists on that screen.
 
+Before each example the run restores the session to that start state: it clears browser cookies and dismisses the app back to the root path. When the previous example changed nothing through the harness, both are verified instead of re-applied — an empty cookie jar is not re-deleted, and a session still on the root path is not re-navigated. An example that interacted, navigated, ran page code, or failed still gets the full wipe and re-navigation, and the cookie jar is always read before the wipe is skipped, so cookies written by page code or by an app-side hook are still cleared. Native app sessions always get the full reset: UiAutomator2 exposes no cookie endpoint and a native session has no document URL to compare, so neither state can be verified there.
+
 Example setup:
 
 ```js
