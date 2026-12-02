@@ -8,4 +8,4 @@
 
 - `SystemTest.run(...)` verifies the per-example reset instead of always re-applying it: an example that changed no session state skips the cookie wipe when the jar is already empty and skips the re-navigation when the session is still on the root path
 - scale the per-example teardown budget to the session's measured responsiveness instead of a flat 10 s, bounded by the calibrator ceiling
-- keep the full wipe and re-navigation as the default for an example that interacted, navigated, ran page code, or failed
+- keep the full wipe and re-navigation as the default for an example that interacted, navigated, ran page code, or failed, and for a native app session, whose cookie jar UiAutomator2 cannot read and whose route cannot be compared

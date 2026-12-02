@@ -178,6 +178,20 @@ describe("SystemTest.run", () => {
     expect(systemTest.dismissTo).toHaveBeenCalledOnceWith("/blank?systemTest=true")
   })
 
+  it("applies the full reset for a native app session, which cannot be verified", async () => {
+    process.env.SYSTEM_TEST_HOST = "expo-dev-server"
+    const {systemTest} = createSystemTestRunDouble()
+    systemTest._driverConfig = {type: "appium", options: {capabilities: {platformName: "Android"}}}
+    spyOn(SystemTest, "current").and.returnValue(/** @type {SystemTest} */ (systemTest))
+
+    await SystemTest.run(async () => {})
+
+    expect(systemTest.getCookies).not.toHaveBeenCalled()
+    expect(systemTest.getCurrentUrl).not.toHaveBeenCalled()
+    expect(systemTest.deleteAllCookies).toHaveBeenCalled()
+    expect(systemTest.dismissTo).toHaveBeenCalledOnceWith("/blank?systemTest=true")
+  })
+
   it("does not count the lifecycle's own reset calls as state the example changed", async () => {
     process.env.SYSTEM_TEST_HOST = "expo-dev-server"
     const {systemTest} = createSystemTestRunDouble()

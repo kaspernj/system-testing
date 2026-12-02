@@ -418,11 +418,15 @@ export default class SystemTest extends Browser {
    * no cookie to delete, and a session still on the root route needs no in-app dismiss. An example
    * that did change state still gets the full wipe and re-navigation, and the reads also catch
    * changes the harness could not observe (page code and app-side hooks), so isolation is unchanged.
+   * A native app session is never verified, only reset.
    * @param {string} rootPath
    * @returns {Promise<void>}
    */
   async resetSessionForRun(rootPath) {
-    if (this._exampleChangedState) {
+    // UiAutomator2 exposes no cookie endpoint, so the read below answers 404 for a native app
+    // session, and a native session has no document URL to compare either. Nothing there is
+    // verifiable, so the full reset stays the only path for it.
+    if (this._exampleChangedState || isNativeAppSession(this._driverConfig)) {
       this.debugLog("Resetting browser cookies before initialize")
       await this.deleteAllCookies()
       await this.resetToRootPathForRun(rootPath)
